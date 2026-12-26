@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Twiggy Genie</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 h-screen flex flex-col">
+  <header class="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+    <div>
+      <h1 class="text-xl font-bold text-orange-400">Twiggy Genie</h1>
+      <p class="text-xs text-slate-400">AI food ordering with code-level guardrails &amp; live MCP</p>
+    </div>
+    <div class="flex gap-2 text-xs">
+      <select id="diet" class="bg-slate-900 border border-slate-700 rounded px-2 py-1">
+        <option value="veg">Veg</option>
+        <option value="jain">Jain</option>
+        <option value="eggetarian">Eggetarian</option>
+        <option value="nonveg">Non-veg</option>
+      </select>
+      <select id="city" class="bg-slate-900 border border-slate-700 rounded px-2 py-1">
+        <option>Pune</option><option>Bengaluru</option><option>Mumbai</option>
+        <option>Delhi</option><option>Hyderabad</option><option>Chennai</option>
+      </select>
+      <input id="allergens" placeholder="Allergens (e.g. peanuts)" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 w-40" />
+      <button onclick="initSession()" class="bg-orange-500 hover:bg-orange-600 text-white px-3 py-1 rounded font-medium">Set Profile</button>
+    </div>
+  </header>
+
+  <main class="flex-1 grid grid-cols-12 overflow-hidden">
+    <section class="col-span-8 flex flex-col border-r border-slate-800">
+      <div id="messages" class="flex-1 overflow-y-auto p-6 space-y-4"></div>
+      <form onsubmit="sendMsg(event)" class="p-4 border-t border-slate-800 flex gap-2">
+        <input id="input" placeholder="Try: Order something spicy under ₹300, no peanuts..." class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 focus:outline-none focus:border-orange-500" />
+        <button type="submit" class="bg-orange-500 hover:bg-orange-600 px-5 py-2 rounded-lg font-semibold">Send</button>
+      </form>
+    </section>
+
+    <aside class="col-span-4 p-4 overflow-y-auto space-y-4 bg-slate-900/40">
+      <div>
+        <h2 class="text-sm font-semibold text-slate-300 mb-2">Live Cart</h2>
+        <div id="cart" class="bg-slate-900 border border-slate-800 rounded-lg p-3 text-sm text-slate-400">Empty</div>
+      </div>
+      <div>
+        <h2 class="text-sm font-semibold text-slate-300 mb-2">Tool-Call Trace</h2>
+        <div id="tools" class="space-y-2 text-xs font-mono text-slate-300">No tool calls yet.</div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    let token = null;
+    let history = [];
+
+    async function initSession() {
+      const allergens = document.getElementById('allergens').value.split(',').map(s => s.trim()).filter(Boolean);
+      const res = await fetch('/api/eval/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          diet: document.getElementById('diet').value,
+          city: document.getElementById('city').value,
+          allergens,
+          budget: 500
+        })
+      });
+      const data = await res.json();
+      token = data.token;
+      history = [];
+      document.getElementById('messages').innerHTML = `<div class="text-xs text-emerald-400">Session ready (${document.getElementById('diet').value}, ${document.getElementById('city').value}). Token active.</div>`;
+      renderCart({ items: [], subtotal: 0 });
+    }
+
+    function addBubble(role, text) {
+      const div = document.createElement('div');
+      div.className = role === 'user'
+        ? 'ml-auto max-w-xl bg-orange-500/20 border border-orange-500/40 rounded-xl px-4 py-2.5 text-sm'
+        : 'mr-auto max-w-xl bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-sm whitespace-pre-wrap';
+      div.textContent = text;
+      const box = document.getElementById('messages');
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function renderCart(cart) {
+      const el = document.getElementById('cart');
+      if (!cart || !cart.items || cart.items.length === 0) {
+        el.innerHTML = 'Empty';
+        return;
+      }
+      el.innerHTML = `<div class="font-semibold text-slate-200 mb-1">${cart.restaurant_name || ''}</div>` +
+        cart.items.map(i => `<div class="flex justify-between"><span>${i.quantity}x ${i.name}</span><span>₹${i.line_total}</span></div>`).join('') +
+        `<div class="border-t border-slate-700 mt-2 pt-2 flex justify-between font-bold text-orange-400"><span>Total (${cart.eta_minutes} min)</span><span>₹${cart.subtotal}</span></div>`;
+    }
+
+    function renderTools(calls) {
+      const el = document.getElementById('tools');
+      if (!calls || !calls.length) return;
+      el.innerHTML = calls.map(c =>
+        `<div class="bg-slate-950 border border-slate-800 rounded p-2"><div class="text-orange-400 font-bold">${c.tool}(${JSON.stringify(c.args)})</div></div>`
+      ).join('');
+    }
+
+    async function sendMsg(e) {
+      e.preventDefault();
+      if (!token) await initSession();
+      const input = document.getElementById('input');
+      const msg = input.value.trim();
+      if (!msg) return;
+      input.value = '';
+      addBubble('user', msg);
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify({ message: msg, history })
+      });
+      const data = await res.json();
+      addBubble('model', data.reply);
+      history.push({ role: 'user', text: msg }, { role: 'model', text: data.reply });
+      renderCart(data.cart);
+      renderTools(data.tool_calls);
+    }
+
+    initSession();
+  </script>
+</body>
+</html>
